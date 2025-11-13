@@ -1,0 +1,190 @@
+version: '3.8'
+
+services:
+  # ==========================================
+  # SigNoz Components
+  # ==========================================
+
+  # ClickHouse Database for storing traces, metrics, and logs
+  clickhouse:
+    image: clickhouse/clickhouse-server:23.11.1.2711-alpine
+    container_name: signoz-clickhouse
+    hostname: clickhouse
+    volumes:
+      - ./data/clickhouse:/var/lib/clickhouse
+      - ./config/clickhouse/clickhouse-config.xml:/etc/clickhouse-server/config.d/clickhouse-config.xml
+      - ./config/clickhouse/clickhouse-users.xml:/etc/clickhouse-server/users.d/clickhouse-users.xml
+    environment:
+      - CLICKHOUSE_DB=signoz
+    ports:
+      - "9000:9000"
+      - "8123:8123"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "localhost:8123/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - signoz-network
+
+  # AlertManager for managing alerts
+  alertmanager:
+    image: signoz/alertmanager:0.23.5
+    container_name: signoz-alertmanager
+    volumes:
+      - ./config/alertmanager:/etc/alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports:
+      - "9093:9093"
+    restart: unless-stopped
+    networks:
+      - signoz-network
+
+  # SigNoz Query Service - Backend API
+  query-service:
+    image: signoz/query-service:0.40.0
+    container_name: signoz-query-service
+    command:
+      - "-config=/root/config/prometheus.yml"
+    volumes:
+      - ./config/prometheus.yml:/root/config/prometheus.yml
+      - ./data/signoz:/var/lib/signoz
+    environment:
+      - ClickHouseUrl=tcp://clickhouse:9000
+      - STORAGE=clickhouse
+      - GODEBUG=netdns=go
+      - TELEMETRY_ENABLED=false
+      - DEPLOYMENT_TYPE=docker-standalone
+    ports:
+      - "8080:8080"
+      - "8085:8085"
+    restart: unless-stopped
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "localhost:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - signoz-network
+
+  # OpenTelemetry Collector
+  otel-collector:
+    image: signoz/signoz-otel-collector:0.88.11
+    container_name: signoz-otel-collector
+    command:
+      - "--config=/etc/otel-collector-config.yaml"
+    volumes:
+      - ./config/otel-collector-config.yaml:/etc/otel-collector-config.yaml
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - OTEL_RESOURCE_ATTRIBUTES=host.name=signoz-host
+    ports:
+      # OTLP gRPC receiver
+      - "4317:4317"
+      # OTLP HTTP receiver
+      - "4318:4318"
+      # Jaeger gRPC
+      - "14250:14250"
+      # Jaeger Thrift HTTP
+      - "14268:14268"
+      # Zipkin
+      - "9411:9411"
+      # Metrics
+      - "8888:8888"
+      - "8889:8889"
+    restart: unless-stopped
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    networks:
+      - signoz-network
+
+  # SigNoz Frontend UI
+  frontend:
+    image: signoz/frontend:0.40.0
+    container_name: signoz-frontend
+    environment:
+      - FRONTEND_API_ENDPOINT=http://query-service:8080
+    ports:
+      - "3301:3301"
+    restart: unless-stopped
+    depends_on:
+      query-service:
+        condition: service_healthy
+    networks:
+      - signoz-network
+
+  # ==========================================
+  # Sample Application Services
+  # ==========================================
+
+  # Node.js API Service
+  api-service:
+    build:
+      context: ./services/api-service
+      dockerfile: Dockerfile
+    container_name: api-service
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_SERVICE_NAME=api-service
+      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,service.version=1.0.0
+      - PYTHON_SERVICE_URL=http://data-processor:5000
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+    depends_on:
+      - otel-collector
+      - data-processor
+    networks:
+      - signoz-network
+
+  # Python Data Processing Service
+  data-processor:
+    build:
+      context: ./services/data-processor
+      dockerfile: Dockerfile
+    container_name: data-processor
+    environment:
+      - FLASK_ENV=production
+      - PORT=5000
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_SERVICE_NAME=data-processor
+      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production,service.version=1.0.0
+    ports:
+      - "5000:5000"
+    restart: unless-stopped
+    depends_on:
+      - otel-collector
+    networks:
+      - signoz-network
+
+  # Load Generator (for testing)
+  load-generator:
+    build:
+      context: ./services/load-generator
+      dockerfile: Dockerfile
+    container_name: load-generator
+    environment:
+      - API_URL=http://api-service:3000
+    restart: unless-stopped
+    depends_on:
+      - api-service
+    networks:
+      - signoz-network
+
+networks:
+  signoz-network:
+    driver: bridge
+
+volumes:
+  clickhouse-data:
+  signoz-data:
