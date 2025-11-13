@@ -1,0 +1,408 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: signoz
+data:
+  otel-collector-config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+            cors:
+              allowed_origins:
+                - "*"
+
+      jaeger:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:14250
+          thrift_http:
+            endpoint: 0.0.0.0:14268
+
+      zipkin:
+        endpoint: 0.0.0.0:9411
+
+      hostmetrics:
+        collection_interval: 30s
+        scrapers:
+          cpu:
+            metrics:
+              system.cpu.utilization:
+                enabled: true
+          disk:
+          filesystem:
+            metrics:
+              system.filesystem.utilization:
+                enabled: true
+          load:
+          memory:
+            metrics:
+              system.memory.utilization:
+                enabled: true
+          network:
+          paging:
+
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: 'otel-collector'
+              scrape_interval: 30s
+              static_configs:
+                - targets: ['localhost:8888']
+            - job_name: 'kubernetes-pods'
+              kubernetes_sd_configs:
+                - role: pod
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+                  action: keep
+                  regex: true
+                - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+                  action: replace
+                  target_label: __metrics_path__
+                  regex: (.+)
+                - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+                  action: replace
+                  regex: ([^:]+)(?::\d+)?;(\d+)
+                  replacement: $1:$2
+                  target_label: __address__
+
+    processors:
+      batch:
+        send_batch_size: 10000
+        send_batch_max_size: 11000
+        timeout: 10s
+
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 75
+        spike_limit_percentage: 25
+
+      resourcedetection:
+        detectors: [env, system, gcp]
+        timeout: 5s
+        override: false
+
+      k8sattributes:
+        auth_type: "serviceAccount"
+        passthrough: false
+        extract:
+          metadata:
+            - k8s.namespace.name
+            - k8s.deployment.name
+            - k8s.statefulset.name
+            - k8s.daemonset.name
+            - k8s.cronjob.name
+            - k8s.job.name
+            - k8s.node.name
+            - k8s.pod.name
+            - k8s.pod.uid
+            - k8s.pod.start_time
+          labels:
+            - tag_name: app
+              key: app
+              from: pod
+            - tag_name: component
+              key: component
+              from: pod
+        pod_association:
+          - sources:
+              - from: resource_attribute
+                name: k8s.pod.ip
+          - sources:
+              - from: resource_attribute
+                name: k8s.pod.uid
+          - sources:
+              - from: connection
+
+    exporters:
+      clickhousetraces:
+        datasource: tcp://clickhouse:9000/?database=signoz_traces
+        migrations:
+          - traces:
+              database: signoz_traces
+
+      clickhousemetricswrite:
+        endpoint: tcp://clickhouse:9000/?database=signoz_metrics
+        resource_to_telemetry_conversion:
+          enabled: true
+
+      clickhouselogsexporter:
+        dsn: tcp://clickhouse:9000/?database=signoz_logs
+
+      prometheus:
+        endpoint: 0.0.0.0:8889
+        namespace: signoz
+
+      logging:
+        verbosity: normal
+        sampling_initial: 5
+        sampling_thereafter: 200
+
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+      pprof:
+        endpoint: 0.0.0.0:1777
+      zpages:
+        endpoint: 0.0.0.0:55679
+
+    service:
+      extensions: [health_check, pprof, zpages]
+      pipelines:
+        traces:
+          receivers: [otlp, jaeger, zipkin]
+          processors: [memory_limiter, k8sattributes, batch, resourcedetection]
+          exporters: [clickhousetraces]
+        metrics:
+          receivers: [otlp, hostmetrics, prometheus]
+          processors: [memory_limiter, k8sattributes, batch, resourcedetection]
+          exporters: [clickhousemetricswrite]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, k8sattributes, batch, resourcedetection]
+          exporters: [clickhouselogsexporter]
+      telemetry:
+        logs:
+          level: info
+        metrics:
+          level: detailed
+          address: 0.0.0.0:8888
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-config
+  namespace: signoz
+data:
+  clickhouse-config.xml: |
+    <?xml version="1.0"?>
+    <clickhouse>
+        <logger>
+            <level>warning</level>
+            <console>true</console>
+        </logger>
+        <listen_host>0.0.0.0</listen_host>
+        <max_connections>4096</max_connections>
+        <keep_alive_timeout>3</keep_alive_timeout>
+        <max_concurrent_queries>100</max_concurrent_queries>
+        <uncompressed_cache_size>8589934592</uncompressed_cache_size>
+        <mark_cache_size>5368709120</mark_cache_size>
+        <path>/var/lib/clickhouse/</path>
+        <tmp_path>/var/lib/clickhouse/tmp/</tmp_path>
+        <user_files_path>/var/lib/clickhouse/user_files/</user_files_path>
+        <users_config>users.xml</users_config>
+        <default_profile>default</default_profile>
+        <default_database>default</default_database>
+        <timezone>UTC</timezone>
+        <mlock_executable>false</mlock_executable>
+
+        <!-- Cluster configuration for HA -->
+        <remote_servers>
+            <cluster>
+                <shard>
+                    <internal_replication>true</internal_replication>
+                    <replica>
+                        <host>clickhouse-0.clickhouse-headless.signoz.svc.cluster.local</host>
+                        <port>9000</port>
+                    </replica>
+                    <replica>
+                        <host>clickhouse-1.clickhouse-headless.signoz.svc.cluster.local</host>
+                        <port>9000</port>
+                    </replica>
+                    <replica>
+                        <host>clickhouse-2.clickhouse-headless.signoz.svc.cluster.local</host>
+                        <port>9000</port>
+                    </replica>
+                </shard>
+            </cluster>
+        </remote_servers>
+
+        <!-- Zookeeper for replication (will use etcd operator) -->
+        <zookeeper>
+            <node>
+                <host>zookeeper-0.zookeeper-headless.signoz.svc.cluster.local</host>
+                <port>2181</port>
+            </node>
+            <node>
+                <host>zookeeper-1.zookeeper-headless.signoz.svc.cluster.local</host>
+                <port>2181</port>
+            </node>
+            <node>
+                <host>zookeeper-2.zookeeper-headless.signoz.svc.cluster.local</host>
+                <port>2181</port>
+            </node>
+        </zookeeper>
+
+        <macros>
+            <cluster>cluster</cluster>
+            <shard>01</shard>
+            <replica from_env="HOSTNAME"></replica>
+        </macros>
+
+        <builtin_dictionaries_reload_interval>3600</builtin_dictionaries_reload_interval>
+        <max_table_size_to_drop>0</max_table_size_to_drop>
+
+        <merge_tree>
+            <max_suspicious_broken_parts>5</max_suspicious_broken_parts>
+            <replicated_deduplication_window>100</replicated_deduplication_window>
+            <replicated_deduplication_window_seconds>604800</replicated_deduplication_window_seconds>
+        </merge_tree>
+
+        <distributed_ddl>
+            <path>/clickhouse/task_queue/ddl</path>
+        </distributed_ddl>
+    </clickhouse>
+
+  clickhouse-users.xml: |
+    <?xml version="1.0"?>
+    <clickhouse>
+        <profiles>
+            <default>
+                <max_memory_usage>10000000000</max_memory_usage>
+                <use_uncompressed_cache>0</use_uncompressed_cache>
+                <load_balancing>random</load_balancing>
+                <log_queries>1</log_queries>
+            </default>
+        </profiles>
+        <users>
+            <default>
+                <password></password>
+                <networks>
+                    <ip>::/0</ip>
+                </networks>
+                <profile>default</profile>
+                <quota>default</quota>
+            </default>
+        </users>
+        <quotas>
+            <default>
+                <interval>
+                    <duration>3600</duration>
+                    <queries>0</queries>
+                    <errors>0</errors>
+                    <result_rows>0</result_rows>
+                    <read_rows>0</read_rows>
+                    <execution_time>0</execution_time>
+                </interval>
+            </default>
+        </quotas>
+    </clickhouse>
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: signoz
+data:
+  alertmanager.yml: |
+    global:
+      resolve_timeout: 5m
+
+    templates:
+      - '/etc/alertmanager/templates/*.tmpl'
+
+    route:
+      group_by: ['alertname', 'cluster', 'service']
+      group_wait: 10s
+      group_interval: 10s
+      repeat_interval: 12h
+      receiver: 'default-receiver'
+      routes:
+        - match:
+            severity: critical
+          receiver: 'critical-receiver'
+          continue: true
+        - match:
+            severity: warning
+          receiver: 'warning-receiver'
+          continue: true
+
+    inhibit_rules:
+      - source_match:
+          severity: 'critical'
+        target_match:
+          severity: 'warning'
+        equal: ['alertname', 'cluster', 'service']
+
+    receivers:
+      - name: 'default-receiver'
+        webhook_configs:
+          - url: 'http://query-service:8080/api/v1/alerts'
+            send_resolved: true
+
+      - name: 'critical-receiver'
+        webhook_configs:
+          - url: 'http://query-service:8080/api/v1/alerts'
+            send_resolved: true
+
+      - name: 'warning-receiver'
+        webhook_configs:
+          - url: 'http://query-service:8080/api/v1/alerts'
+            send_resolved: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: signoz
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 60s
+      evaluation_interval: 60s
+      external_labels:
+        cluster: 'gke-production'
+        deployment: 'kubernetes'
+
+    alerting:
+      alertmanagers:
+        - kubernetes_sd_configs:
+            - role: pod
+              namespaces:
+                names:
+                  - signoz
+          relabel_configs:
+            - source_labels: [__meta_kubernetes_pod_label_app]
+              action: keep
+              regex: alertmanager
+            - source_labels: [__meta_kubernetes_pod_container_port_number]
+              action: keep
+              regex: 9093
+
+    scrape_configs:
+      - job_name: 'otel-collector'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - signoz
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: otel-collector
+
+      - job_name: 'query-service'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - signoz
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: query-service
+
+      - job_name: 'clickhouse'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - signoz
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: keep
+            regex: clickhouse

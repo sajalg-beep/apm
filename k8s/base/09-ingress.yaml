@@ -1,0 +1,175 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: signoz-ingress
+  namespace: signoz
+  annotations:
+    # GKE Ingress annotations
+    kubernetes.io/ingress.class: "gce"
+    kubernetes.io/ingress.global-static-ip-name: "signoz-ip"  # Create this IP in GCP first
+    networking.gke.io/managed-certificates: "signoz-cert"
+    # Enable HTTPS redirect
+    kubernetes.io/ingress.allow-http: "true"
+    # Backend configuration
+    cloud.google.com/backend-config: '{"default": "signoz-backend-config"}'
+    # Optional: Enable Cloud CDN
+    # cloud.google.com/cdn: "true"
+    # Optional: Set connection timeout
+    # kubernetes.io/ingress.connection-timeout: "300"
+spec:
+  rules:
+    - host: signoz.yourdomain.com  # Replace with your domain
+      http:
+        paths:
+          # SigNoz Frontend
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 3301
+          # Query Service API
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: query-service
+                port:
+                  number: 8080
+          # AlertManager UI
+          - path: /alertmanager
+            pathType: Prefix
+            backend:
+              service:
+                name: alertmanager
+                port:
+                  number: 9093
+---
+# GKE-managed SSL certificate
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: signoz-cert
+  namespace: signoz
+spec:
+  domains:
+    - signoz.yourdomain.com  # Replace with your domain
+---
+# Backend configuration for health checks and timeouts
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: signoz-backend-config
+  namespace: signoz
+spec:
+  healthCheck:
+    checkIntervalSec: 10
+    timeoutSec: 5
+    healthyThreshold: 2
+    unhealthyThreshold: 3
+    type: HTTP
+    requestPath: /api/v1/health
+    port: 8080
+  timeoutSec: 300
+  connectionDraining:
+    drainingTimeoutSec: 60
+  sessionAffinity:
+    affinityType: "CLIENT_IP"
+    affinityCookieTtlSec: 3600
+  cdn:
+    enabled: false
+    cachePolicy:
+      includeHost: true
+      includeProtocol: true
+      includeQueryString: false
+---
+# Internal Ingress for OTLP endpoints (not exposed to internet)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: otel-collector-internal
+  namespace: signoz
+  annotations:
+    kubernetes.io/ingress.class: "gce-internal"  # Internal load balancer
+    networking.gke.io/load-balancer-type: "Internal"
+spec:
+  rules:
+    - host: otel-collector.internal.yourdomain.com  # Internal DNS
+      http:
+        paths:
+          # OTLP HTTP endpoint
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: otel-collector
+                port:
+                  number: 4318
+---
+# Network Policy to restrict access to ClickHouse
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: clickhouse-network-policy
+  namespace: signoz
+spec:
+  podSelector:
+    matchLabels:
+      app: clickhouse
+  policyTypes:
+    - Ingress
+  ingress:
+    # Only allow traffic from query-service and otel-collector
+    - from:
+        - podSelector:
+            matchLabels:
+              app: query-service
+        - podSelector:
+            matchLabels:
+              app: otel-collector
+      ports:
+        - protocol: TCP
+          port: 9000
+        - protocol: TCP
+          port: 8123
+    # Allow inter-ClickHouse communication for replication
+    - from:
+        - podSelector:
+            matchLabels:
+              app: clickhouse
+      ports:
+        - protocol: TCP
+          port: 9000
+        - protocol: TCP
+          port: 8123
+        - protocol: TCP
+          port: 9009
+---
+# Network Policy for OTEL Collector
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otel-collector-network-policy
+  namespace: signoz
+spec:
+  podSelector:
+    matchLabels:
+      app: otel-collector
+  policyTypes:
+    - Ingress
+  ingress:
+    # Allow from any namespace (for application instrumentation)
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 4318
+        - protocol: TCP
+          port: 14250
+        - protocol: TCP
+          port: 14268
+        - protocol: TCP
+          port: 9411

@@ -69,14 +69,31 @@ A complete, production-ready Application Performance Monitoring (APM) solution u
 - **Host Metrics**: CPU, Memory, Disk, Network
 - **Docker Stats**: Container resource usage
 
-## Prerequisites
+## Deployment Options
+
+### 🐳 Docker Compose (Local/Single Server)
+Perfect for development, testing, and small-scale production deployments.
+
+### ☸️ Google Kubernetes Engine (Production HA)
+Enterprise-grade high-availability deployment on GKE with auto-scaling, load balancing, and managed infrastructure.
+
+**Quick jump to:**
+- [Docker Compose Setup](#docker-compose-setup) (below)
+- [GKE Deployment Guide](GKE_DEPLOYMENT.md)
+- [GKE Quick Start](k8s/GKE_QUICKSTART.md)
+
+---
+
+## Docker Compose Setup
+
+### Prerequisites
 
 - Docker Engine 20.10+
 - Docker Compose 2.0+
 - At least 4GB RAM available
 - 10GB free disk space
 
-## Quick Start
+### Quick Start
 
 ### 1. Clone and Setup
 
@@ -483,6 +500,70 @@ tar -czf config-backup.tar.gz config/
 - Alert grouping
 - Silence management
 
+## Production Deployment (GKE)
+
+For production deployments with high availability, auto-scaling, and managed infrastructure, deploy to Google Kubernetes Engine:
+
+### Quick GKE Deployment
+
+```bash
+# Set environment variables
+export GCP_PROJECT_ID="your-project-id"
+export GKE_REGION="us-central1"
+export SIGNOZ_DOMAIN="signoz.yourdomain.com"
+
+# Deploy (takes ~25-30 minutes)
+cd k8s
+./deploy-gke.sh
+```
+
+### GKE Features
+
+✅ **High Availability**
+- 3 ClickHouse replicas with automatic failover
+- 3 Zookeeper nodes for coordination
+- 3-10 OTEL Collector pods with auto-scaling
+- Pod anti-affinity across nodes
+
+✅ **Auto-Scaling**
+- Horizontal Pod Autoscaler (HPA) for all services
+- Cluster autoscaling (3-10 nodes)
+- Scales based on CPU and memory usage
+
+✅ **Production Ready**
+- SSL/TLS certificates (Google-managed)
+- Load balancing across replicas
+- Persistent SSD storage
+- Pod disruption budgets
+- Network policies
+- Resource limits and quotas
+
+✅ **Monitoring & Operations**
+- GKE monitoring integration
+- Automated health checks
+- Rolling updates with zero downtime
+- Backup and restore scripts
+
+### GKE Documentation
+
+- **[GKE Deployment Guide](GKE_DEPLOYMENT.md)** - Complete guide with architecture, scaling, monitoring
+- **[GKE Quick Start](k8s/GKE_QUICKSTART.md)** - Deploy in 15 minutes
+- **[Management Scripts](k8s/manage-gke.sh)** - Common operations (scale, backup, logs, etc.)
+
+### GKE Cost Estimate
+
+**Monthly costs (us-central1):**
+- Compute (3 nodes): ~$350/month
+- Storage (330GB SSD): ~$60/month
+- Load Balancer: ~$18/month
+- Network: ~$50-100/month
+
+**Total: ~$480-530/month**
+
+*Can be reduced to ~$200/month using preemptible/spot instances*
+
+---
+
 ## Monitoring Checklist
 
 - [ ] Service health checks configured
@@ -496,10 +577,19 @@ tar -czf config-backup.tar.gz config/
 
 ## Additional Resources
 
+### Documentation
 - [SigNoz Documentation](https://signoz.io/docs/)
 - [OpenTelemetry Documentation](https://opentelemetry.io/docs/)
 - [ClickHouse Documentation](https://clickhouse.com/docs/)
 - [AlertManager Documentation](https://prometheus.io/docs/alerting/latest/alertmanager/)
+- [GKE Documentation](https://cloud.google.com/kubernetes-engine/docs)
+
+### This Repository
+- [Architecture Documentation](ARCHITECTURE.md)
+- [Quick Start Guide](QUICKSTART.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [GKE Deployment Guide](GKE_DEPLOYMENT.md)
+- [GKE Quick Start](k8s/GKE_QUICKSTART.md)
 
 ## Support
 

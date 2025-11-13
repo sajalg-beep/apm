@@ -1,0 +1,132 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager-headless
+  namespace: signoz
+  labels:
+    app: alertmanager
+spec:
+  ports:
+    - port: 9093
+      name: web
+    - port: 9094
+      name: cluster
+  clusterIP: None
+  selector:
+    app: alertmanager
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: signoz
+  labels:
+    app: alertmanager
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9093
+      name: web
+      targetPort: 9093
+  selector:
+    app: alertmanager
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: alertmanager-pdb
+  namespace: signoz
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: alertmanager
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: alertmanager
+  namespace: signoz
+  labels:
+    app: alertmanager
+spec:
+  serviceName: alertmanager-headless
+  replicas: 2
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+    spec:
+      serviceAccountName: alertmanager
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: app
+                    operator: In
+                    values:
+                      - alertmanager
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: alertmanager
+          image: signoz/alertmanager:0.23.5
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+            - --storage.path=/alertmanager
+            - --cluster.listen-address=0.0.0.0:9094
+            - --cluster.peer=alertmanager-0.alertmanager-headless.signoz.svc.cluster.local:9094
+            - --cluster.peer=alertmanager-1.alertmanager-headless.signoz.svc.cluster.local:9094
+            - --web.listen-address=0.0.0.0:9093
+          ports:
+            - containerPort: 9093
+              name: web
+              protocol: TCP
+            - containerPort: 9094
+              name: cluster
+              protocol: TCP
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: 9093
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: 9093
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alertmanager
+            - name: data
+              mountPath: /alertmanager
+      volumes:
+        - name: config
+          configMap:
+            name: alertmanager-config
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: pd-standard  # GKE standard persistent disk
+        resources:
+          requests:
+            storage: 10Gi

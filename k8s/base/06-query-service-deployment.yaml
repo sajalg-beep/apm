@@ -1,0 +1,169 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: query-service
+  namespace: signoz
+  labels:
+    app: query-service
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      name: http
+      targetPort: 8080
+      protocol: TCP
+    - port: 8085
+      name: metrics
+      targetPort: 8085
+      protocol: TCP
+  selector:
+    app: query-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: query-service-pdb
+  namespace: signoz
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: query-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: query-service
+  namespace: signoz
+  labels:
+    app: query-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: query-service
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: query-service
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8085"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: query-service
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - query-service
+                topologyKey: kubernetes.io/hostname
+      initContainers:
+        - name: wait-for-clickhouse
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              until nc -z clickhouse.signoz.svc.cluster.local 9000; do
+                echo "Waiting for ClickHouse..."
+                sleep 2
+              done
+              echo "ClickHouse is ready!"
+      containers:
+        - name: query-service
+          image: signoz/query-service:0.40.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - "/go/bin/query-service"
+            - "-config=/root/config/prometheus.yml"
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+            - containerPort: 8085
+              name: metrics
+              protocol: TCP
+          env:
+            - name: ClickHouseUrl
+              value: "tcp://clickhouse:9000"
+            - name: STORAGE
+              value: "clickhouse"
+            - name: GODEBUG
+              value: "netdns=go"
+            - name: TELEMETRY_ENABLED
+              value: "false"
+            - name: DEPLOYMENT_TYPE
+              value: "kubernetes"
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "2Gi"
+              cpu: "1000m"
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: config
+              mountPath: /root/config/prometheus.yml
+              subPath: prometheus.yml
+            - name: data
+              mountPath: /var/lib/signoz
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: data
+          emptyDir: {}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: query-service-hpa
+  namespace: signoz
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: query-service
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80

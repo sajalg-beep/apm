@@ -1,0 +1,128 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: signoz
+  labels:
+    app: frontend
+spec:
+  type: ClusterIP
+  ports:
+    - port: 3301
+      name: http
+      targetPort: 3301
+      protocol: TCP
+  selector:
+    app: frontend
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: frontend-pdb
+  namespace: signoz
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: frontend
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: signoz
+  labels:
+    app: frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: frontend
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - frontend
+                topologyKey: kubernetes.io/hostname
+      initContainers:
+        - name: wait-for-query-service
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - |
+              until nc -z query-service.signoz.svc.cluster.local 8080; do
+                echo "Waiting for query-service..."
+                sleep 2
+              done
+              echo "Query service is ready!"
+      containers:
+        - name: frontend
+          image: signoz/frontend:0.40.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3301
+              name: http
+              protocol: TCP
+          env:
+            - name: FRONTEND_API_ENDPOINT
+              value: "http://query-service:8080"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 3301
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3301
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: frontend-hpa
+  namespace: signoz
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: frontend
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
